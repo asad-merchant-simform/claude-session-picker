@@ -12,13 +12,15 @@ picker after `/exit`.
 claude-branch-picker-handoff/
 ├── HANDOFF.md                  this file
 ├── install.sh                  idempotent installer
+├── tests/test_claude_sessions.py  unit tests (python3 -m unittest discover -s tests)
 └── files/
     ├── bashrc-snippet.sh       bash: claude() function, appended to ~/.bashrc
     ├── zshrc-snippet.zsh       zsh: claude() function, appended to ~/.zshrc
     ├── claude.fish             fish: function file, installed to ~/.config/fish/functions/
     ├── bin/
     │   ├── claude-branch-picker.py    curses UI
-    │   └── claude-session-report.py   session -> report via `claude -p`
+    │   ├── claude-session-report.py   builds the combined handoff document
+    │   └── claude_sessions.py         shared module: parsing, index, search, staleness, handoff builder
     ├── commands/switch.md      /switch slash command
     └── README-technical.md     internals, key bindings, limitations
 ```
@@ -27,7 +29,7 @@ Install destinations:
 
 | Package file | Installed to |
 |---|---|
-| `files/bin/*.py` | `~/.claude/bin/` |
+| `files/bin/*.py` (3 files) | `~/.claude/bin/` |
 | `files/commands/switch.md` | `~/.claude/commands/switch.md` |
 | `files/bashrc-snippet.sh` | appended to `~/.bashrc` (bash) |
 | `files/zshrc-snippet.zsh` | appended to `${ZDOTDIR:-~}/.zshrc` (zsh) |
@@ -92,7 +94,20 @@ claude -r       # -> two-pane picker
 | `/switch` then `/exit` (inside Claude) | Reopens the picker |
 
 Cross-branch handoff: mark a session with `r`, move to another branch, press `n`.
-The target branch is checked out and the new session starts with the report(s).
+The target branch is checked out and the new session starts with ONE combined handoff:
+locally extracted facts, a **staleness check**, the union of files touched, and a short narrative
+per session (capped at about 800 words). A session can be listed under every branch it ran on
+(`also on: ...`). Stale sessions can still be used: the warning never blocks, it tells Claude to
+re-read the changed files first.
+
+### How staleness is found (no AI)
+1. Last activity time of the session, from its transcript.
+2. Files it edited/wrote (Edit/Write/NotebookEdit calls; reads and shell edits are not tracked).
+3. The target branch's last commit before that time (`git rev-list -1 --before=...`).
+4. Touched files changed since then: committed (`git diff --name-only`) or, on the checked-out
+   branch, uncommitted. Also stale if the session ran on a different branch than the target.
+5. Shown as `⚠` on marked sessions, in a one-line detail strip for the highlighted session, and
+   as a section at the top of the handoff prompt.
 
 Full details: `files/README-technical.md`.
 
@@ -101,15 +116,20 @@ Full details: `files/README-technical.md`.
 - v2: draggable divider (mouse + `[` `]`), hover highlight and pointer change.
 - v3: per-branch search bar (`/`), scrolling fix for long branch/session lists.
 - v4: installer detects bash/zsh/fish (`--shell` override); zsh and fish versions of the function.
+- v5: sessions listed under every branch they ran on; search also covers prompts and touched files
+  (cached index); staleness check; combined, size-capped handoff built from local facts; new shared
+  module `claude_sessions.py`; unit tests. The shell functions now call the report script once with
+  `--target <branch>`.
 
 ## Known limitations
-- The zsh and fish versions are ports of the bash function (zsh needs `${(s:,:)var}` splitting; fish
-  uses different syntax). They were written carefully but **not run** on a real zsh/fish when this
+- The zsh and fish versions are ports of the bash function (fish uses different syntax; zsh avoids
+  `local` re-declarations in loops). They were written carefully but **not run** on a real zsh/fish when this
   package was prepared; test them first on those shells.
 - Run from the project's working directory (transcript folder is derived from `$PWD`).
-- Each session is listed under one branch (the last recorded).
 - Sessions without a recorded branch are not shown.
-- All transcripts are read on each launch; may be slow with many large sessions.
+- The first launch after many new/changed sessions is slower (the index cache is then reused).
+- Staleness is date-based (no commit hash is stored in transcripts) and file-level; clock skew or
+  rewritten commit dates can cause false warnings, and shell-made edits are not seen.
 - Reports call `claude -p --model sonnet` (costs tokens, adds latency on first use).
 - `git checkout` can fail with uncommitted changes; the picker then reopens.
 - The scripts depend on Claude Code's transcript format (`gitBranch`, `aiTitle`
@@ -118,6 +138,6 @@ Full details: `files/README-technical.md`.
 
 ## Uninstall
 Remove the `# --- branch-aware ... ---` block (the `claude()` function) from
-`~/.bashrc` / `~/.zshrc` (or delete `~/.config/fish/functions/claude.fish`), then delete `~/.claude/bin/claude-branch-picker.py`,
+`~/.bashrc` / `~/.zshrc` (or delete `~/.config/fish/functions/claude.fish`), then delete `~/.claude/bin/claude-branch-picker.py`, `~/.claude/bin/claude_sessions.py`, `~/.claude/cache/session-index.json`,
 `~/.claude/bin/claude-session-report.py`, `~/.claude/commands/switch.md` and
 optionally `~/.claude/reports/`.

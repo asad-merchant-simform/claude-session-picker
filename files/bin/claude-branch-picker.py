@@ -3,7 +3,9 @@
 Usage: claude-branch-picker.py <result-file>
 Writes the chosen session id (or NEW) to <result-file>.
 Exit codes: 0 chosen, 1 cancelled, 2 not a git repo / nothing to show."""
-import curses, json, os, re, subprocess, sys, time
+import curses, os, re, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import claude_sessions as cs
 
 def current_branch():
     try:
@@ -12,41 +14,6 @@ def current_branch():
         return out
     except Exception:
         return None
-
-def scan(pdir):
-    br_re = re.compile(r'"gitBranch":"([^"]*)"')
-    ti_re = re.compile(r'"aiTitle":"((?:[^"\\]|\\.)*)"')
-    groups = {}
-    for name in os.listdir(pdir):
-        if not name.endswith(".jsonl"):
-            continue
-        path = os.path.join(pdir, name)
-        try:
-            text = open(path, encoding="utf-8", errors="replace").read()
-        except OSError:
-            continue
-        b = br_re.findall(text)
-        if not b:
-            continue
-        titles = ti_re.findall(text)
-        title = ""
-        if titles:
-            try: title = json.loads('"%s"' % titles[-1])
-            except Exception: title = titles[-1]
-        else:
-            for line in text.split("\n"):
-                if '"type":"user"' in line:
-                    try:
-                        c = json.loads(line)["message"]["content"]
-                        if isinstance(c, str):
-                            title = re.sub(r"<[^>]+>", "", c).strip().replace("\n", " ")
-                            if title: break
-                    except Exception: pass
-        groups.setdefault(b[-1], []).append(
-            {"id": name[:-6], "title": title or "(untitled)", "mtime": os.path.getmtime(path)})
-    for v in groups.values():
-        v.sort(key=lambda s: -s["mtime"])
-    return groups
 
 def ago(t):
     d = int(time.time() - t)
@@ -100,11 +67,6 @@ def set_pointer(name):
         _shape[0] = name
         sys.stdout.write("\033]22;%s\033\\" % name); sys.stdout.flush()
 
-def filter_sessions(items, query):
-    """Case-insensitive match on the title; every whitespace-separated word must appear."""
-    words = query.lower().split()
-    return [x for x in items if all(wd in x["title"].lower() for wd in words)]
-
 def clamp_offset(off, i, cap, n):
     """Scroll offset that keeps row i inside a window of cap rows over n rows."""
     if cap < 1: return 0
@@ -123,6 +85,14 @@ def _ui(stdscr, groups, cur, result):
     queries = {}             # search text per branch: search only ever applies to its own branch
     searching = False
     view_key = None
+    stale_memo = {}
+    def stale_of(sx, tgt):
+        k = (sx["id"], tgt)
+        if k not in stale_memo:
+            try: stale_memo[k] = cs.staleness(sx, tgt)
+            except Exception as ex:        # never let a git hiccup break the picker
+                stale_memo[k] = {"status": "unknown", "note": "staleness check failed: %s" % ex}
+        return stale_memo[k]
     lw_pref = None   # user-chosen width of the branches pane (None = automatic)
     dragging = False
     hover = False
@@ -136,12 +106,12 @@ def _ui(stdscr, groups, cur, result):
         cur_b = names[bi]
         q = queries.get(cur_b, "")
         total = groups.get(cur_b, [])
-        matches = filter_sessions(total, q)
+        matches = cs.filter_sessions(total, q)
         sess = [{"id": "", "title": "+ New session on " + cur_b, "mtime": None}] + matches
         if view_key != (cur_b, q):
             view_key = (cur_b, q); so = 0
         si = min(si, len(sess) - 1)
-        cap_b, cap_s = max(1, h - 3), max(1, h - 4)
+        cap_b, cap_s = max(1, h - 4), max(1, h - 5)   # row h-3 = detail strip, h-2 = report sources, h-1 = hint
         bo = clamp_offset(bo, bi, cap_b, len(names))
         so = clamp_offset(so, si, cap_s, len(sess))
         def cues(off, cap, n):
@@ -150,7 +120,7 @@ def _ui(stdscr, groups, cur, result):
         title = "Sessions on %s (%d/%d%s) %s" % (cur_b, si, len(matches), " of %d" % len(total) if q else "",
                                                  cues(so, cap_s, len(sess)))
         stdscr.addstr(0, lw + 1, title[:w - lw - 2], curses.A_BOLD)
-        for r in range(1, h - 1):
+        for r in range(1, max(2, h - 3)):
             stdscr.addch(r, lw, curses.ACS_VLINE, curses.A_REVERSE if (dragging or hover) else 0)
         if searching: bar, battr = "Search: " + q + "▏", curses.A_BOLD | curses.A_UNDERLINE
         elif q: bar, battr = "Search: " + q + "   (/ to edit)", curses.A_BOLD
@@ -161,12 +131,30 @@ def _ui(stdscr, groups, cur, result):
             label = ("%s%s (%d)" % ("* " if n == cur else "  ", n, len(groups.get(n, []))))[:lw - 1]
             stdscr.addstr(i - bo + 1, 0, label, curses.A_REVERSE if i == bi and focus == 0 else
                           (curses.A_BOLD if i == bi else 0))
+        avail = w - lw - 2
         for i in range(so, min(len(sess), so + cap_s)):
-            s = sess[i]
-            label = (s["title"] + (" [with %d report%s]" % (len(src), "s" if len(src) > 1 else "") if src else "") if s["mtime"] is None else "%-10s %s%s" % (ago(s["mtime"]), "★ " if any(x["id"] == s["id"] for x in src) else "", s["title"]))[:w - lw - 2]
-            stdscr.addstr(i - so + 2, lw + 1, label, curses.A_REVERSE if i == si and focus == 1 and not searching else 0)
+            sx = sess[i]
+            hl = curses.A_REVERSE if i == si and focus == 1 and not searching else 0
+            if sx["mtime"] is None:
+                label = sx["title"] + (" [with %d report%s]" % (len(src), "s" if len(src) > 1 else "") if src else "")
+                note = ""
+            else:
+                marked = any(x["id"] == sx["id"] for x in src)
+                flag = ""
+                if marked:
+                    flag = "\u2605\u26a0 " if stale_of(sx, cur_b)["status"] == "stale" else "\u2605 "
+                label = "%-10s %s%s" % (ago(sx["mtime"]), flag, sx["title"])
+                also = [b for b in sx["branches"] if b != cur_b]
+                note = "  also on: " + ", ".join(also) if also else ""
+            label = label[:avail]
+            stdscr.addstr(i - so + 2, lw + 1, label, hl)
+            if note and len(label) < avail:
+                stdscr.addstr(i - so + 2, lw + 1 + len(label), note[:avail - len(label)], hl or curses.A_DIM)
         if q and not matches and h > 5:
             stdscr.addstr(3, lw + 1, ('No sessions match "%s"' % q)[:w - lw - 2], curses.A_DIM)
+        if focus == 1 and not searching and sess[si]["mtime"] is not None and h > 7:
+            sx = sess[si]
+            stdscr.addstr(h - 3, 0, cs.strip_text(sx, stale_of(sx, cur_b), cur_b)[:w - 1], curses.A_DIM)
         if src and h > 4:
             stdscr.addstr(h - 2, 0, ("report sources (%d): " % len(src) + " | ".join(x["title"] for x in src))[:w - 1], curses.A_BOLD)
         hint = ("type to filter  Enter/↓ results  Esc clear" if searching else
@@ -203,10 +191,10 @@ def _ui(stdscr, groups, cur, result):
                 si = 1 if matches else 0
             elif k in (127, 8, curses.KEY_BACKSPACE):
                 queries[cur_b] = q[:-1]
-                si = 1 if filter_sessions(total, q[:-1]) else 0
+                si = 1 if cs.filter_sessions(total, q[:-1]) else 0
             elif isinstance(ch, str) and ch.isprintable():
                 queries[cur_b] = q + ch
-                si = 1 if filter_sessions(total, q + ch) else 0
+                si = 1 if cs.filter_sessions(total, q + ch) else 0
             continue
         if k == ord("/"): searching, focus = True, 1; continue
         if k == ord("["): lw_pref = lw - 2; continue
@@ -235,9 +223,9 @@ def main():
     if len(sys.argv) < 2: return 2
     cur = current_branch()
     if not cur: return 2
-    pdir = os.path.expanduser("~/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
+    pdir = cs.project_dir()
     if not os.path.isdir(pdir): return 2
-    groups = scan(pdir)
+    groups = cs.group_by_branch(cs.load_sessions(pdir))
     if not groups: return 2
     return curses.wrapper(ui, groups, cur, sys.argv[1])
 

@@ -38,12 +38,10 @@ function claude
                     end
                 end
                 if test -n "$rid"
-                    for one in (string split , -- $rid)
-                        echo "Generating report of session $one..." >&2
-                        set -l f (python3 $HOME/.claude/bin/claude-session-report.py $one)
-                        if test $status -eq 0; and test -f "$f"
-                            set rep (string join \n -- "$rep" "## Session $one (full report: $f)" "" (string collect < $f) "" | string collect)
-                        end
+                    echo "Preparing handoff from "(string replace -a , " " -- $rid)" ..." >&2
+                    set -l f (python3 $HOME/.claude/bin/claude-session-report.py --target $br $rid)
+                    if test $status -eq 0; and test -f "$f"
+                        set rep (string collect < $f)
                     end
                 end
                 if test -n "$rep"

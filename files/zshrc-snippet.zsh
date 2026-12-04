@@ -2,7 +2,7 @@
 claude() {
   # All locals are declared once, up front: re-running `local x` inside a loop prints x in zsh.
   local pick="$HOME/.claude/bin/claude-branch-picker.py" marker="$HOME/.claude/.switch-requested"
-  local res rc id br rid rep prompt one f
+  local res rc id br rid rep prompt f
   if [ "$#" -eq 1 ] && { [ "$1" = "-r" ] || [ "$1" = "--resume" ]; }; then
     while :; do
       res=$(mktemp); python3 "$pick" "$res"; rc=$?
@@ -17,16 +17,8 @@ claude() {
           git checkout "$br" || { echo "Could not switch to $br; staying put." >&2; continue; }
         fi
         if [ -n "$rid" ]; then
-          # zsh does not word-split unquoted expansions; (s:,:) splits on commas
-          for one in ${(s:,:)rid}; do
-            echo "Generating report of session $one..." >&2
-            f=$(python3 "$HOME/.claude/bin/claude-session-report.py" "$one") && [ -f "$f" ] && {
-              rep="$rep
-## Session $one (full report: $f)
-
-$(cat "$f")
-"; }
-          done
+          echo "Preparing handoff from ${rid//,/ } ..." >&2
+          f=$(python3 "$HOME/.claude/bin/claude-session-report.py" --target "$br" "$rid") && [ -f "$f" ] && rep="$(cat "$f")"
         fi
         if [ -n "$rep" ]; then
           prompt="Context from previous sessions:
