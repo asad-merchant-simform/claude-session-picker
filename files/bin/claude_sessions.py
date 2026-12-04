@@ -17,6 +17,8 @@ EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "MultiEdit")
 _BR = re.compile(r'"gitBranch":"([^"]*)"')
 _TS = re.compile(r'"timestamp":"([^"]*)"')
 _TITLE = re.compile(r'"aiTitle":"((?:[^"\\]|\\.)*)"')
+_CUSTOM = re.compile(r'"customTitle":"((?:[^"\\]|\\.)*)"')   # written by /rename; wins over the AI title
+CACHE_VERSION = 2
 
 
 # --------------------------------------------------------------------------- transcripts
@@ -63,7 +65,7 @@ def parse_session(path):
     """Parse one transcript into a plain dict (JSON-serialisable, safe to cache)."""
     with open(path, encoding="utf-8", errors="replace") as fh:
         text = fh.read()
-    titles = _TITLE.findall(text)
+    titles = _CUSTOM.findall(text) or _TITLE.findall(text)    # a renamed session keeps its own name
     title = ""
     if titles:
         try: title = json.loads('"%s"' % titles[-1])
@@ -105,7 +107,7 @@ def _fallback(path):
         with open(path, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
         rec["branches"] = _distinct_branches(_BR.findall(text))
-        t = _TITLE.findall(text)
+        t = _CUSTOM.findall(text) or _TITLE.findall(text)
         if t: rec["title"] = t[-1]
     except OSError:
         pass
@@ -116,7 +118,9 @@ def _read_cache():
     try:
         with open(CACHE_PATH, encoding="utf-8") as fh:
             data = json.load(fh)
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict) or data.pop("_v", None) != CACHE_VERSION:
+            return {}                                   # older/unknown format: rebuild
+        return data
     except (OSError, ValueError):
         return {}
 
@@ -126,7 +130,7 @@ def _write_cache(cache):
         os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
         tmp = CACHE_PATH + ".tmp%d" % os.getpid()
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(cache, fh)
+            json.dump(dict(cache, _v=CACHE_VERSION), fh)
         os.replace(tmp, CACHE_PATH)
     except OSError:
         pass                                       # the cache is optional
