@@ -16,16 +16,9 @@ claude() {
           git checkout "$br" || { echo "Could not switch to $br; staying put." >&2; continue; }
         fi
         if [ -n "$rid" ]; then
-          local one f
-          for one in ${rid//,/ }; do
-            echo "Generating report of session $one..." >&2
-            f=$(python3 "$HOME/.claude/bin/claude-session-report.py" "$one") && [ -f "$f" ] && {
-              rep="$rep
-## Session $one (full report: $f)
-
-$(cat "$f")
-"; }
-          done
+          local f
+          echo "Preparing handoff from ${rid//,/ } ..." >&2
+          f=$(python3 "$HOME/.claude/bin/claude-session-report.py" --target "$br" "$rid") && [ -f "$f" ] && rep="$(cat "$f")"
         fi
         if [ -n "$rep" ]; then
           prompt="Context from previous sessions:
