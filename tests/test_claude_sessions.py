@@ -50,6 +50,23 @@ class TestParse(Base):
             user("<system-reminder>hidden</system-reminder>real prompt", 3)])
         r = cs.parse_session(p); self.assertEqual(r["first_prompt"], "real prompt")
 
+    def test_rename_wins_over_ai_title_and_last_rename_wins(self):
+        p = os.path.join(self.pdir, "r1.jsonl")
+        open(p, "w").write(line(type="ai-title", aiTitle="Package.json line", gitBranch="main") +
+                           line(type="custom-title", customTitle="first name", gitBranch="main") +
+                           line(type="ai-title", aiTitle="Later AI title", gitBranch="main") +
+                           line(type="custom-title", customTitle="update \"config\" file", gitBranch="main"))
+        self.assertEqual(cs.parse_session(p)["title"], 'update "config" file')
+        self.assertEqual(cs._fallback(p)["title"], 'update \\"config\\" file'.replace('\\"', '\\"'))  # fallback path still prefers the custom title
+    def test_rename_invalidates_cache_and_old_cache_format_is_rebuilt(self):
+        p = write_session(self.pdir, "n", "main", [{"type": "ai-title", "aiTitle": "Old"}, user("hi", 1)])
+        self.assertEqual(cs.load_sessions(self.pdir)[0]["title"], "Old")
+        time.sleep(0.01)
+        with open(p, "a") as f: f.write(line(type="custom-title", customTitle="Renamed", gitBranch="main"))
+        self.assertEqual(cs.load_sessions(self.pdir)[0]["title"], "Renamed")
+        json.dump({p: {"mtime": os.stat(p).st_mtime, "size": os.stat(p).st_size, "rec": {"title": "stale"}}}, open(cs.CACHE_PATH, "w"))
+        self.assertEqual(cs.load_sessions(self.pdir)[0]["title"], "Renamed")   # no _v -> cache ignored
+
 class TestIndex(Base):
     def test_cache_hit_reparse_and_corruption(self):
         write_session(self.pdir, "a", "main", [user("one", 1)])
